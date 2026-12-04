@@ -1,82 +1,84 @@
+
 import os
-import threading
 from flask import Flask, request, jsonify
+from flask_cors import CORS
 from groq import Groq
 
 app = Flask(__name__)
+CORS(app)
 
-api_key = os.getenv("GROQ_API_KEY")
+api_key = os.environ.get("GROQ_API_KEY")
 
 if not api_key:
-    raise RuntimeError("GROQ_API_KEY missing")
+    raise RuntimeError("GROQ_API_KEY is missing")
 
 client = Groq(api_key=api_key)
 
-sessions = {}
-lock = threading.Lock()
+SYSTEM_PROMPT = """
+You are JARVIS PRO, a personal AI assistant.
+Your owner's name is Pushpendu.
+Call him Boss.
+Speak Bengali or English according to his language.
+Be helpful, intelligent, polite and concise.
+You are a voice assistant.
+"""
 
-SYSTEM_PROMPT = (
-    "You are JARVIS, a helpful AI assistant. "
-    "Call the user Boss. "
-    "Reply in the language the user uses."
-)
+sessions = {}
 
 @app.route("/", methods=["GET"])
 def home():
-    return jsonify({"status": "JARVIS server is online"})
-
-@app.route("/health", methods=["GET"])
-def health():
-    return jsonify({"status": "JARVIS backend online"})
+    return jsonify({
+        "status": "online",
+        "name": "JARVIS PRO",
+        "message": "JARVIS AI Server is running"
+    })
 
 @app.route("/chat", methods=["POST"])
 def chat():
     data = request.get_json(silent=True) or {}
 
     message = data.get("message", "").strip()
-    session_id = data.get("session_id", "").strip()
+    session_id = str(data.get("session_id", "default"))
 
     if not message:
-        return jsonify({"error": "Empty message"}), 400
+        return jsonify({"error": "Message is empty"}), 400
 
-    if not session_id or len(session_id) > 100:
-        return jsonify({"error": "Valid session_id required"}), 400
+    history = sessions.get(
+        session_id,
+        [{"role": "system", "content": SYSTEM_PROMPT}]
+    )
 
-    if len(message) > 4000:
-        return jsonify({"error": "Message too long"}), 400
+    history.append({
+        "role": "user",
+        "content": message
+    })
 
-    with lock:
-        history = sessions.setdefault(
-            session_id,
-            [{"role": "system", "content": SYSTEM_PROMPT}]
+    try:
+        response = client.chat.completions.create(
+            model="openai/gpt-oss-20b",
+            messages=history[-21:],
+            max_tokens=1000
         )
 
-        history.append({"role": "user", "content": message})
+        answer = response.choices[0].message.content or ""
 
-        try:
-            response = client.chat.completions.create(
-                model="openai/gpt-oss-20b",
-                messages=history[-21:],
-                max_tokens=1000
-            )
+        history.append({
+            "role": "assistant",
+            "content": answer
+        })
 
-            answer = response.choices[0].message.content or ""
+        sessions[session_id] = (
+            [history[0]] + history[-20:]
+        )
 
-            history.append({
-                "role": "assistant",
-                "content": answer
-            })
+        return jsonify({"answer": answer})
 
-            sessions[session_id] = (
-                [history[0]] + history[-20:]
-            )
-
-            return jsonify({"answer": answer})
-
-        except Exception as e:
-            history.pop()
-            print("AI ERROR:", str(e))
-            return jsonify({"error": "AI connection failed"}), 502
+    except Exception as e:
+        history.pop()
+        print("AI ERROR:", str(e))
+        return jsonify({
+            "error": "AI connection failed"
+        }), 502
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8765))

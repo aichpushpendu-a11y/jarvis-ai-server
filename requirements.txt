@@ -1,4 +1,4 @@
 flask
 groq
 gunicorn
-python-dotenv
+flask-cors
